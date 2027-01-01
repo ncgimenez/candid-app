@@ -1,0 +1,6 @@
+{
+  "name": "Candid",
+  "description": "Application de suivi de jeûne intermittent avec minuteur en temps réel, rappels personnalisés et statistiques de perte de poids.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
