@@ -17,9 +17,9 @@ export function BottomNav({ activeTab, onSelectTab }: BottomNavProps) {
   return (
     <nav
       aria-label="Navigation mobile"
-      className="md:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-[var(--color-surface)]/95 backdrop-blur-md border-t border-[var(--color-line)]"
+      className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--color-surface)]/95 backdrop-blur-md border-t border-[var(--color-line)] pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="grid grid-cols-4 h-full">
+      <div className="grid grid-cols-4 h-16">
         {ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;

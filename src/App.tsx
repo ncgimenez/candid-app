@@ -14,26 +14,35 @@ import {
   listFastingSessions,
   listReminders,
   listWeightEntries,
+  logCompletedFastingSession,
   seedDefaultReminders,
   startFastingSession,
+  syncLocalDataToFirestore,
   toggleReminder,
   updateActiveFastingSession,
   updateReminder,
   updateUserProfile,
   updateWeightEntry,
 } from './lib/firestoreService';
-import type {
-  AppTab,
-  FastingProtocol,
-  FastingSession,
-  ReminderSetting,
-  ReminderType,
-  UserProfile,
-  WeightEntry,
-  WeightUnit,
+import {
+  buildLocalDefaultReminders,
+  clearLocalData,
+  loadLocalData,
+  makeLocalId,
+  saveLocalData,
+} from './lib/localStore';
+import {
+  clamp,
+  type AppTab,
+  type FastingProtocol,
+  type FastingSession,
+  type ReminderSetting,
+  type ReminderType,
+  type UserProfile,
+  type WeightEntry,
+  type WeightUnit,
 } from './types/fasting';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthGate } from './components/AuthGate';
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { FastingView } from './components/FastingView';
@@ -54,15 +63,16 @@ function getNotificationPermission(): NotificationPermission | 'unsupported' {
 }
 
 function CandidApp() {
+  const initialLocal = useRef(loadLocalData()).current;
+
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [loadingData, setLoadingData] = useState(false);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [sessions, setSessions] = useState<FastingSession[]>([]);
-  const [weights, setWeights] = useState<WeightEntry[]>([]);
-  const [reminders, setReminders] = useState<ReminderSetting[]>([]);
+  const [profile, setProfile] = useState<UserProfile>(initialLocal.profile);
+  const [sessions, setSessions] = useState<FastingSession[]>(initialLocal.sessions);
+  const [weights, setWeights] = useState<WeightEntry[]>(initialLocal.weights);
+  const [reminders, setReminders] = useState<ReminderSetting[]>(initialLocal.reminders);
 
   const [activeTab, setActiveTab] = useState<AppTab>('fasting');
   const [weightModalOpen, setWeightModalOpen] = useState(false);
@@ -100,7 +110,13 @@ function CandidApp() {
     [showToast]
   );
 
-  // Auth listener
+  // Persist locally whenever user is NOT signed in
+  useEffect(() => {
+    if (user) return;
+    saveLocalData({ profile, sessions, weights, reminders });
+  }, [user, profile, sessions, weights, reminders]);
+
+  // Listen to Firebase Auth state (non-blocking: app stays fully usable immediately)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
@@ -109,28 +125,19 @@ function CandidApp() {
     return unsubscribe;
   }, []);
 
-  // Load user profile and subcollections once authenticated
+  // When a verified Google user signs in, sync any local entries & load Firestore data
   useEffect(() => {
-    if (!authReady) return;
-    if (!user) {
-      setProfile(null);
-      setSessions([]);
-      setWeights([]);
-      setReminders([]);
-      setLoadingData(false);
-      return;
-    }
+    if (!authReady || !user) return;
 
     if (!user.emailVerified) {
-      setAuthError('Votre adresse e-mail Google doit être vérifiée pour accéder à votre espace.');
+      setAuthError('Votre adresse e-mail Google doit être vérifiée pour synchroniser vos données.');
       return;
     }
 
     let cancelled = false;
-    setLoadingData(true);
     setAuthError(null);
 
-    const loadAll = async () => {
+    const syncAndLoad = async () => {
       try {
         let userProf = await getUserProfile(user.uid);
         if (!userProf) {
@@ -139,6 +146,21 @@ function CandidApp() {
             user.displayName ?? '',
             user.email ?? ''
           );
+        }
+
+        // Migrate guest data stored locally on this device (if any) once on sign-in
+        const pendingLocal = loadLocalData();
+        const hasPending =
+          pendingLocal.sessions.length > 0 ||
+          pendingLocal.weights.length > 0 ||
+          pendingLocal.reminders.length > 0;
+        if (hasPending) {
+          await syncLocalDataToFirestore(user.uid, {
+            sessions: pendingLocal.sessions,
+            weights: pendingLocal.weights,
+            reminders: pendingLocal.reminders,
+          });
+          clearLocalData();
         }
 
         const [fastsList, weightsList, remindersList] = await Promise.all([
@@ -152,30 +174,34 @@ function CandidApp() {
         setSessions(fastsList);
         setWeights(weightsList);
         setReminders(remindersList);
+        if (hasPending) {
+          showToast(
+            'Données synchronisées',
+            'Votre historique local a été transféré sur votre compte.'
+          );
+        }
       } catch (err) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : '';
         if (msg.toLowerCase().includes('quota exceeded')) {
           setAuthError(
-            'Le quota quotidien gratuit de la base de données est atteint. Réessayez demain.'
+            'Le quota quotidien gratuit de la base de données est atteint. Vos données locales restent disponibles.'
           );
         } else {
-          setAuthError('Impossible de charger vos données. Veuillez réessayer.');
+          setAuthError('Synchronisation impossible pour le moment.');
         }
-      } finally {
-        if (!cancelled) setLoadingData(false);
       }
     };
 
-    void loadAll();
+    void syncAndLoad();
     return () => {
       cancelled = true;
     };
-  }, [authReady, user]);
+  }, [authReady, user, showToast]);
 
   // Active foreground reminder scheduler (checks every 30s)
   useEffect(() => {
-    if (!user || reminders.length === 0) return;
+    if (reminders.length === 0) return;
 
     const checkReminders = () => {
       const now = new Date();
@@ -199,12 +225,13 @@ function CandidApp() {
 
     const id = window.setInterval(checkReminders, 30000);
     return () => window.clearInterval(id);
-  }, [user, reminders, triggerNotification]);
+  }, [reminders, triggerNotification]);
 
   const handleSignIn = async () => {
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
+      showToast('Compte connecté', 'Synchronisation en cours...');
     } catch {
       setAuthError('La connexion Google a été annulée ou n’a pas abouti.');
     }
@@ -212,7 +239,12 @@ function CandidApp() {
 
   const handleSignOut = async () => {
     await signOut(auth);
-    setActiveTab('fasting');
+    const freshLocal = loadLocalData();
+    setProfile(freshLocal.profile);
+    setSessions(freshLocal.sessions);
+    setWeights(freshLocal.weights);
+    setReminders(freshLocal.reminders);
+    showToast('Déconnecté', 'Vous continuez en mode local sur cet appareil.');
   };
 
   const handleRequestNotificationPermission = async () => {
@@ -227,16 +259,32 @@ function CandidApp() {
     }
   };
 
-  // Fasting handlers
+  // Fasting handlers (local OR Firestore seamlessly)
   const handleStartFast = async (params: {
     protocol: FastingProtocol;
     targetHours: number;
     startTime: Date;
     note: string;
   }) => {
-    if (!user) return;
-    const created = await startFastingSession(user.uid, params);
-    setSessions((prev) => [created, ...prev]);
+    if (user && user.emailVerified) {
+      const created = await startFastingSession(user.uid, params);
+      setSessions((prev) => [created, ...prev]);
+    } else {
+      const created: FastingSession = {
+        id: makeLocalId('fast'),
+        ownerId: 'local',
+        protocol: params.protocol,
+        targetHours: clamp(Number(params.targetHours), 1, 72),
+        startTime: params.startTime,
+        endTime: null,
+        status: 'active',
+        durationMinutes: 0,
+        note: params.note.trim().slice(0, 500),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      setSessions((prev) => [created, ...prev]);
+    }
     showToast('Jeûne démarré', `Objectif de ${params.targetHours} h lancé.`);
   };
 
@@ -244,8 +292,9 @@ function CandidApp() {
     fastId: string,
     params: { protocol: FastingProtocol; targetHours: number; startTime: Date; note: string }
   ) => {
-    if (!user) return;
-    await updateActiveFastingSession(user.uid, fastId, params);
+    if (user && user.emailVerified) {
+      await updateActiveFastingSession(user.uid, fastId, params);
+    }
     setSessions((prev) =>
       prev.map((s) =>
         s.id === fastId
@@ -268,16 +317,27 @@ function CandidApp() {
     endTime: Date,
     note: string
   ) => {
-    if (!user) return;
-    const res = await completeFastingSession(user.uid, fastId, startTime, endTime, note);
+    let finalEnd = new Date(Math.max(endTime.getTime(), startTime.getTime()));
+    let durationMinutes = clamp(
+      Math.round((finalEnd.getTime() - startTime.getTime()) / 60000),
+      0,
+      10080
+    );
+
+    if (user && user.emailVerified) {
+      const res = await completeFastingSession(user.uid, fastId, startTime, endTime, note);
+      finalEnd = res.endTime;
+      durationMinutes = res.durationMinutes;
+    }
+
     setSessions((prev) =>
       prev.map((s) =>
         s.id === fastId
           ? {
               ...s,
               status: 'completed',
-              endTime: res.endTime,
-              durationMinutes: res.durationMinutes,
+              endTime: finalEnd,
+              durationMinutes,
               note,
             }
           : s
@@ -286,9 +346,48 @@ function CandidApp() {
     showToast('Session enregistrée', 'Bravo pour votre régularité.');
   };
 
+  const handleLogCompletedFast = async (params: {
+    protocol: FastingProtocol;
+    targetHours: number;
+    startTime: Date;
+    endTime: Date;
+    note: string;
+  }) => {
+    if (user && user.emailVerified) {
+      const created = await logCompletedFastingSession(user.uid, params);
+      setSessions((prev) =>
+        [created, ...prev].sort((a, b) => b.startTime.getTime() - a.startTime.getTime())
+      );
+    } else {
+      const endMs = Math.max(params.endTime.getTime(), params.startTime.getTime());
+      const created: FastingSession = {
+        id: makeLocalId('fast'),
+        ownerId: 'local',
+        protocol: params.protocol,
+        targetHours: clamp(Number(params.targetHours), 1, 72),
+        startTime: params.startTime,
+        endTime: new Date(endMs),
+        status: 'completed',
+        durationMinutes: clamp(
+          Math.round((endMs - params.startTime.getTime()) / 60000),
+          0,
+          10080
+        ),
+        note: params.note.trim().slice(0, 500),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      setSessions((prev) =>
+        [created, ...prev].sort((a, b) => b.startTime.getTime() - a.startTime.getTime())
+      );
+    }
+    showToast('Session ajoutée', 'Votre jeûne passé a bien été enregistré.');
+  };
+
   const handleDeleteFast = async (fastId: string) => {
-    if (!user) return;
-    await deleteFastingSession(user.uid, fastId);
+    if (user && user.emailVerified) {
+      await deleteFastingSession(user.uid, fastId);
+    }
     setSessions((prev) => prev.filter((s) => s.id !== fastId));
     showToast('Session supprimée');
   };
@@ -300,13 +399,14 @@ function CandidApp() {
     measuredAt: Date;
     note: string;
   }) => {
-    if (!user) return;
     if (data.id) {
-      await updateWeightEntry(user.uid, data.id, {
-        weightKg: data.weightKg,
-        measuredAt: data.measuredAt,
-        note: data.note,
-      });
+      if (user && user.emailVerified) {
+        await updateWeightEntry(user.uid, data.id, {
+          weightKg: data.weightKg,
+          measuredAt: data.measuredAt,
+          note: data.note,
+        });
+      }
       setWeights((prev) =>
         prev
           .map((w) =>
@@ -317,7 +417,7 @@ function CandidApp() {
           .sort((a, b) => b.measuredAt.getTime() - a.measuredAt.getTime())
       );
       showToast('Pesée modifiée');
-    } else {
+    } else if (user && user.emailVerified) {
       const created = await addWeightEntry(user.uid, {
         weightKg: data.weightKg,
         measuredAt: data.measuredAt,
@@ -327,12 +427,27 @@ function CandidApp() {
         [created, ...prev].sort((a, b) => b.measuredAt.getTime() - a.measuredAt.getTime())
       );
       showToast('Pesée enregistrée');
+    } else {
+      const created: WeightEntry = {
+        id: makeLocalId('weight'),
+        ownerId: 'local',
+        weightKg: clamp(Math.round(data.weightKg * 100) / 100, 20, 350),
+        measuredAt: data.measuredAt,
+        note: data.note.trim().slice(0, 300),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      setWeights((prev) =>
+        [created, ...prev].sort((a, b) => b.measuredAt.getTime() - a.measuredAt.getTime())
+      );
+      showToast('Pesée enregistrée');
     }
   };
 
   const handleDeleteWeight = async (id: string) => {
-    if (!user) return;
-    await deleteWeightEntry(user.uid, id);
+    if (user && user.emailVerified) {
+      await deleteWeightEntry(user.uid, id);
+    }
     setWeights((prev) => prev.filter((w) => w.id !== id));
     showToast('Pesée supprimée');
   };
@@ -346,11 +461,23 @@ function CandidApp() {
     message: string;
     enabled: boolean;
   }) => {
-    if (!user) return;
-    const created = await addReminder(user.uid, params);
-    setReminders((prev) =>
-      [...prev, created].sort((a, b) => a.timeOfDay.localeCompare(b.timeOfDay))
-    );
+    if (user && user.emailVerified) {
+      const created = await addReminder(user.uid, params);
+      setReminders((prev) =>
+        [...prev, created].sort((a, b) => a.timeOfDay.localeCompare(b.timeOfDay))
+      );
+    } else {
+      const created: ReminderSetting = {
+        id: makeLocalId('rem'),
+        ownerId: 'local',
+        ...params,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      setReminders((prev) =>
+        [...prev, created].sort((a, b) => a.timeOfDay.localeCompare(b.timeOfDay))
+      );
+    }
     showToast('Rappel ajouté');
   };
 
@@ -365,8 +492,9 @@ function CandidApp() {
       enabled: boolean;
     }
   ) => {
-    if (!user) return;
-    await updateReminder(user.uid, id, params);
+    if (user && user.emailVerified) {
+      await updateReminder(user.uid, id, params);
+    }
     setReminders((prev) =>
       prev
         .map((r) => (r.id === id ? { ...r, ...params } : r))
@@ -376,23 +504,29 @@ function CandidApp() {
   };
 
   const handleToggleReminder = async (id: string, enabled: boolean) => {
-    if (!user) return;
     setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, enabled } : r)));
-    await toggleReminder(user.uid, id, enabled);
+    if (user && user.emailVerified) {
+      await toggleReminder(user.uid, id, enabled);
+    }
   };
 
   const handleDeleteReminder = async (id: string) => {
-    if (!user) return;
-    await deleteReminder(user.uid, id);
+    if (user && user.emailVerified) {
+      await deleteReminder(user.uid, id);
+    }
     setReminders((prev) => prev.filter((r) => r.id !== id));
     showToast('Rappel supprimé');
   };
 
   const handleSeedDefaultReminders = async () => {
-    if (!user) return;
-    await seedDefaultReminders(user.uid);
-    const updated = await listReminders(user.uid);
-    setReminders(updated);
+    if (user && user.emailVerified) {
+      await seedDefaultReminders(user.uid);
+      const updated = await listReminders(user.uid);
+      setReminders(updated);
+    } else {
+      const defaults = buildLocalDefaultReminders();
+      setReminders(defaults.sort((a, b) => a.timeOfDay.localeCompare(b.timeOfDay)));
+    }
     showToast('Routine 16:8 ajoutée', 'Vos 3 rappels de base sont actifs.');
   };
 
@@ -405,41 +539,12 @@ function CandidApp() {
     targetWeightKg: number;
     unit: WeightUnit;
   }) => {
-    if (!user || !profile) return;
-    await updateUserProfile(user.uid, updates);
-    setProfile({ ...profile, ...updates });
+    if (user && user.emailVerified) {
+      await updateUserProfile(user.uid, updates);
+    }
+    setProfile((prev) => ({ ...prev, ...updates }));
     showToast('Préférences sauvegardées');
   };
-
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[var(--color-canvas)] flex items-center justify-center p-6">
-        <p className="font-[var(--font-display)] text-2xl text-[var(--color-muted)]">Candid</p>
-      </div>
-    );
-  }
-
-  if (!user || (authError && !profile)) {
-    return <AuthGate onSignIn={handleSignIn} error={authError} />;
-  }
-
-  if (loadingData || !profile) {
-    return (
-      <div className="min-h-screen bg-[var(--color-canvas)]">
-        <Header
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
-          onOpenWeighModal={() => {}}
-        />
-        <main className="w-full max-w-6xl mx-auto px-5 md:px-8 py-8 space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 h-[460px] rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] animate-pulse" />
-            <div className="lg:col-span-5 h-[460px] rounded-2xl bg-[var(--color-surface)] border border-[var(--color-line)] animate-pulse" />
-          </div>
-        </main>
-      </div>
-    );
-  }
 
   const latestWeightKg = weights.length > 0 ? weights[0].weightKg : profile.startWeightKg;
 
@@ -454,7 +559,7 @@ function CandidApp() {
         }}
       />
 
-      <main className="w-full max-w-6xl mx-auto px-5 md:px-8 py-7 md:py-10">
+      <main className="w-full max-w-6xl mx-auto px-4 sm:px-5 md:px-8 py-4 sm:py-6 md:py-9">
         {activeTab === 'fasting' && (
           <FastingView
             profile={profile}
@@ -462,6 +567,7 @@ function CandidApp() {
             onStartFast={handleStartFast}
             onUpdateActiveFast={handleUpdateActiveFast}
             onCompleteFast={handleCompleteFast}
+            onLogCompletedFast={handleLogCompletedFast}
             onDeleteFast={handleDeleteFast}
           />
         )}
@@ -503,7 +609,10 @@ function CandidApp() {
             sessions={sessions}
             weights={weights}
             reminders={reminders}
+            isAuthenticated={Boolean(user && user.emailVerified)}
+            authError={authError}
             onSaveProfile={handleSaveProfile}
+            onSignIn={handleSignIn}
             onSignOut={handleSignOut}
           />
         )}

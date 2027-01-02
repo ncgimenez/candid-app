@@ -18,6 +18,8 @@ interface SettingsViewProps {
   sessions: FastingSession[];
   weights: WeightEntry[];
   reminders: ReminderSetting[];
+  isAuthenticated: boolean;
+  authError: string | null;
   onSaveProfile: (updates: {
     displayName: string;
     defaultProtocol: FastingProtocol;
@@ -26,6 +28,7 @@ interface SettingsViewProps {
     targetWeightKg: number;
     unit: WeightUnit;
   }) => Promise<void>;
+  onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
 }
 
@@ -34,7 +37,10 @@ export function SettingsView({
   sessions,
   weights,
   reminders,
+  isAuthenticated,
+  authError,
   onSaveProfile,
+  onSignIn,
   onSignOut,
 }: SettingsViewProps) {
   const [displayName, setDisplayName] = useState(profile.displayName);
@@ -48,6 +54,7 @@ export function SettingsView({
     String(displayWeightNumber(profile.targetWeightKg, profile.unit))
   );
   const [saving, setSaving] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
@@ -270,32 +277,64 @@ export function SettingsView({
         </div>
       </form>
 
-      {/* Account & Data Export */}
+      {/* Account & Optional Cloud Sync */}
       <section className="bg-[var(--color-surface)] border border-[var(--color-line)] rounded-2xl p-6 md:p-8 flex flex-col gap-5">
         <div>
           <h2 className="font-[var(--font-display)] text-lg font-medium text-[var(--color-ink)]">
-            Compte et données
+            Compte et synchronisation
           </h2>
-          <p className="text-sm text-[var(--color-muted)] mt-1">{profile.email}</p>
+          {isAuthenticated ? (
+            <p className="text-sm text-[var(--color-muted)] mt-1">
+              Synchronisé avec votre compte Google · {profile.email}
+            </p>
+          ) : (
+            <p className="text-sm text-[var(--color-muted)] mt-1 leading-relaxed">
+              Vos données sont enregistrées localement sur cet appareil, sans compte requis. Connectez-vous avec Google uniquement si vous souhaitez sauvegarder et synchroniser votre historique entre plusieurs appareils.
+            </p>
+          )}
         </div>
 
+        {authError && (
+          <p className="text-sm text-[var(--color-danger)]" role="alert">
+            {authError}
+          </p>
+        )}
+
         <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-[var(--color-line)]">
+          {!isAuthenticated ? (
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={async () => {
+                setSigningIn(true);
+                try {
+                  await onSignIn();
+                } finally {
+                  setSigningIn(false);
+                }
+              }}
+              className="min-h-[44px] px-5 py-2 text-sm font-medium rounded-xl bg-[var(--color-sage)] text-white hover:bg-[var(--color-sage-hover)] transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              {signingIn ? 'Connexion...' : 'Se connecter avec Google'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="min-h-[42px] px-4 py-2 text-sm font-medium rounded-lg text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)] transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" aria-hidden="true" />
+              <span>Se déconnecter</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleExport}
             className="min-h-[42px] px-4 py-2 text-sm font-medium rounded-lg border border-[var(--color-line)] text-[var(--color-ink)] hover:bg-[var(--color-subtle)] transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
           >
             <Download className="w-4 h-4" aria-hidden="true" />
-            <span>Exporter mes données (JSON)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="min-h-[42px] px-4 py-2 text-sm font-medium rounded-lg text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)] transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" aria-hidden="true" />
-            <span>Se déconnecter</span>
+            <span>Exporter (JSON)</span>
           </button>
         </div>
       </section>

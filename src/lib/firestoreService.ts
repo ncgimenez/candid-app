@@ -262,6 +262,60 @@ export async function completeFastingSession(
   }
 }
 
+export async function logCompletedFastingSession(
+  uid: string,
+  params: {
+    protocol: FastingProtocol;
+    targetHours: number;
+    startTime: Date;
+    endTime: Date;
+    note?: string;
+  }
+): Promise<FastingSession> {
+  const id = makeId('fast');
+  const path = `users/${uid}/fasts/${id}`;
+  const endMs = Math.max(params.endTime.getTime(), params.startTime.getTime());
+  const safeEnd = new Date(endMs);
+  const safeHours = clamp(Number(params.targetHours), 1, 72);
+  const durationMinutes = clamp(
+    Math.round((endMs - params.startTime.getTime()) / 60000),
+    0,
+    10080
+  );
+  const safeNote = (params.note ?? '').trim().slice(0, MAX_FAST_NOTE);
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'fasts', id), {
+      ownerId: uid,
+      protocol: params.protocol,
+      targetHours: safeHours,
+      startTime: Timestamp.fromDate(params.startTime),
+      endTime: Timestamp.fromDate(safeEnd),
+      status: 'completed',
+      durationMinutes,
+      note: safeNote,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      id,
+      ownerId: uid,
+      protocol: params.protocol,
+      targetHours: safeHours,
+      startTime: params.startTime,
+      endTime: safeEnd,
+      status: 'completed',
+      durationMinutes,
+      note: safeNote,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
 export async function deleteFastingSession(uid: string, fastId: string): Promise<void> {
   const path = `users/${uid}/fasts/${fastId}`;
   try {
@@ -537,6 +591,79 @@ export async function seedDefaultReminders(uid: string): Promise<void> {
         updatedAt: serverTimestamp(),
       });
     }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncLocalDataToFirestore(
+  uid: string,
+  local: {
+    sessions: FastingSession[];
+    weights: WeightEntry[];
+    reminders: ReminderSetting[];
+  }
+): Promise<void> {
+  const path = `users/${uid}`;
+  const sessionsToSync = local.sessions.slice(0, 20);
+  const weightsToSync = local.weights.slice(0, 20);
+  const remindersToSync = local.reminders.slice(0, 15);
+  if (
+    sessionsToSync.length === 0 &&
+    weightsToSync.length === 0 &&
+    remindersToSync.length === 0
+  ) {
+    return;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    for (const s of sessionsToSync) {
+      const ref = doc(db, 'users', uid, 'fasts', makeId('fast'));
+      const endMs = s.endTime ? Math.max(s.endTime.getTime(), s.startTime.getTime()) : null;
+      const isCompleted = s.status === 'completed' && endMs !== null;
+      batch.set(ref, {
+        ownerId: uid,
+        protocol: s.protocol,
+        targetHours: clamp(Number(s.targetHours), 1, 72),
+        startTime: Timestamp.fromDate(s.startTime),
+        endTime: isCompleted && endMs !== null ? Timestamp.fromDate(new Date(endMs)) : null,
+        status: isCompleted ? 'completed' : 'active',
+        durationMinutes: isCompleted ? clamp(Number(s.durationMinutes), 0, 10080) : 0,
+        note: s.note.trim().slice(0, MAX_FAST_NOTE),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const w of weightsToSync) {
+      const ref = doc(db, 'users', uid, 'weights', makeId('weight'));
+      batch.set(ref, {
+        ownerId: uid,
+        weightKg: clamp(Math.round(Number(w.weightKg) * 100) / 100, 20, 350),
+        measuredAt: Timestamp.fromDate(w.measuredAt),
+        note: w.note.trim().slice(0, MAX_WEIGHT_NOTE),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const r of remindersToSync) {
+      const ref = doc(db, 'users', uid, 'reminders', makeId('rem'));
+      batch.set(ref, {
+        ownerId: uid,
+        title: (r.title.trim() || 'Rappel').slice(0, MAX_REMINDER_TITLE),
+        type: r.type,
+        timeOfDay: sanitizeTime(r.timeOfDay),
+        daysOfWeek: sanitizeDays(r.daysOfWeek),
+        message: r.message.trim().slice(0, MAX_REMINDER_MESSAGE),
+        enabled: Boolean(r.enabled),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

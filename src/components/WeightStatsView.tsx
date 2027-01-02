@@ -367,75 +367,137 @@ export function WeightStatsView({
             Aucune mesure enregistrée pour le moment.
           </p>
         ) : (
-          <div className="overflow-x-auto -mx-2 px-2">
-            <table className="w-full text-sm border-collapse min-w-[460px]">
-              <thead>
-                <tr className="border-b border-[var(--color-line)] text-left text-xs font-medium text-[var(--color-muted)]">
-                  <th className="pb-3 pr-4">Date</th>
-                  <th className="pb-3 pr-4">Note</th>
-                  <th className="pb-3 pr-4 text-right">Poids</th>
-                  <th className="pb-3 pr-2 text-right">Variation</th>
-                  <th className="pb-3 w-24" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--color-line)]">
-                {weights.map((entry, idx) => {
-                  const prev = weights[idx + 1];
-                  const diff = prev ? entry.weightKg - prev.weightKg : null;
-                  return (
-                    <tr key={entry.id} className="hover:bg-[var(--color-canvas)]/70 transition-colors">
-                      <td className="py-3.5 pr-4 font-medium text-[var(--color-ink)] whitespace-nowrap">
+          <>
+            {/* Mobile rows */}
+            <ul className="md:hidden divide-y divide-[var(--color-line)] border-t border-[var(--color-line)]">
+              {weights.map((entry, idx) => {
+                const prev = weights[idx + 1];
+                const diff = prev ? entry.weightKg - prev.weightKg : null;
+                return (
+                  <li key={entry.id} className="py-3.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[var(--color-ink)]">
+                        <span className="font-mono tabular-nums">
+                          {formatWeight(entry.weightKg, unit)}
+                        </span>
+                        {diff !== null && (
+                          <span
+                            className={`ml-2 font-mono text-xs tabular-nums ${
+                              diff < 0
+                                ? 'text-[var(--color-sage)]'
+                                : diff > 0
+                                ? 'text-[var(--color-amber-warm)]'
+                                : 'text-[var(--color-muted)]'
+                            }`}
+                          >
+                            {diff > 0 ? '+' : ''}
+                            {formatWeight(diff, unit)}
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs text-[var(--color-muted)] mt-0.5 truncate">
                         {entry.measuredAt.toLocaleDateString('fr-FR', {
                           day: 'numeric',
-                          month: 'long',
+                          month: 'short',
                           year: 'numeric',
                         })}
-                      </td>
-                      <td className="py-3.5 pr-4 text-[var(--color-muted)] max-w-[220px] truncate">
-                        {entry.note || '—'}
-                      </td>
-                      <td className="py-3.5 pr-4 text-right font-mono font-medium text-[var(--color-ink)] tabular-nums whitespace-nowrap">
-                        {formatWeight(entry.weightKg, unit)}
-                      </td>
-                      <td
-                        className={`py-3.5 pr-4 text-right font-mono text-xs tabular-nums whitespace-nowrap ${
-                          diff === null
-                            ? 'text-[var(--color-muted)]'
-                            : diff < 0
-                            ? 'text-[var(--color-sage)]'
-                            : diff > 0
-                            ? 'text-[var(--color-amber-warm)]'
-                            : 'text-[var(--color-muted)]'
-                        }`}
+                        {entry.note ? ` · ${entry.note}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onEditWeight(entry)}
+                        aria-label="Modifier cette pesée"
+                        className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-subtle)] cursor-pointer"
                       >
-                        {diff === null
-                          ? '—'
-                          : `${diff > 0 ? '+' : ''}${formatWeight(diff, unit)}`}
-                      </td>
-                      <td className="py-3.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onEditWeight(entry)}
-                          aria-label="Modifier cette pesée"
-                          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-subtle)] transition-colors cursor-pointer"
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteWeight(entry.id)}
+                        aria-label="Supprimer cette pesée"
+                        className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-[var(--color-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)] cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-sm border-collapse">
+                <thead>
+                  <tr className="border-b border-[var(--color-line)] text-left text-xs font-medium text-[var(--color-muted)]">
+                    <th className="pb-3 pr-4">Date</th>
+                    <th className="pb-3 pr-4">Note</th>
+                    <th className="pb-3 pr-4 text-right">Poids</th>
+                    <th className="pb-3 pr-2 text-right">Variation</th>
+                    <th className="pb-3 w-24" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--color-line)]">
+                  {weights.map((entry, idx) => {
+                    const prev = weights[idx + 1];
+                    const diff = prev ? entry.weightKg - prev.weightKg : null;
+                    return (
+                      <tr key={entry.id} className="hover:bg-[var(--color-canvas)]/70 transition-colors">
+                        <td className="py-3.5 pr-4 font-medium text-[var(--color-ink)] whitespace-nowrap">
+                          {entry.measuredAt.toLocaleDateString('fr-FR', {
+                            day: 'numeric',
+                            month: 'long',
+                            year: 'numeric',
+                          })}
+                        </td>
+                        <td className="py-3.5 pr-4 text-[var(--color-muted)] max-w-[220px] truncate">
+                          {entry.note || '—'}
+                        </td>
+                        <td className="py-3.5 pr-4 text-right font-mono font-medium text-[var(--color-ink)] tabular-nums whitespace-nowrap">
+                          {formatWeight(entry.weightKg, unit)}
+                        </td>
+                        <td
+                          className={`py-3.5 pr-4 text-right font-mono text-xs tabular-nums whitespace-nowrap ${
+                            diff === null
+                              ? 'text-[var(--color-muted)]'
+                              : diff < 0
+                              ? 'text-[var(--color-sage)]'
+                              : diff > 0
+                              ? 'text-[var(--color-amber-warm)]'
+                              : 'text-[var(--color-muted)]'
+                          }`}
                         >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteWeight(entry.id)}
-                          aria-label="Supprimer cette pesée"
-                          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-[var(--color-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)] transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                          {diff === null
+                            ? '—'
+                            : `${diff > 0 ? '+' : ''}${formatWeight(diff, unit)}`}
+                        </td>
+                        <td className="py-3.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onEditWeight(entry)}
+                            aria-label="Modifier cette pesée"
+                            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-subtle)] transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteWeight(entry.id)}
+                            aria-label="Supprimer cette pesée"
+                            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-[var(--color-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)] transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </section>
     </div>
